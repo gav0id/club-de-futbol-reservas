@@ -570,6 +570,20 @@ function registrarAusente(idReserva) {
   guardar('reservas');
   return { ok: true };
 }
+// Para corregir un error del mostrador: el mismo día, un turno jugado o ausente vuelve a Confirmada.
+// Se anulan los cobros del saldo y se devuelve al cliente el saldo a favor que se había usado.
+function corregirAsistencia(idReserva) {
+  exigir('empleado', 'administrador');
+  const r = reservaDe(idReserva);
+  if (!r || (r.estado !== ESTADOS.REAL && r.estado !== ESTADOS.AUS)) return { ok: false, error: 'Solo se corrige un turno jugado o ausente.' };
+  if (r.fecha !== jornadaHoy()) return { ok: false, error: 'Solo se pueden corregir los turnos de hoy.' };
+  const cobros = pagosDe(r.id_reserva).filter(p => p.tipo === 'saldo'), cli = clienteDe(r.id_cliente);
+  cli.saldo_a_favor = round2((cli.saldo_a_favor || 0) + cobros.filter(p => p.medio_pago === MEDIO_SALDO).reduce((a, p) => a + p.monto, 0));
+  DB.pagos = DB.pagos.filter(p => cobros.indexOf(p) < 0);
+  r.estado = ESTADOS.CONF; r.asistencia = null;
+  guardar('clientes', 'pagos', 'reservas');
+  return { ok: true, anulado: cobros.filter(p => p.medio_pago !== MEDIO_SALDO).reduce((a, p) => a + p.monto, 0) };
+}
 function verificarCliente(id) {
   exigir('empleado', 'administrador');
   const c = clienteDe(id);
@@ -689,6 +703,19 @@ function suspenderPorLluvia(idCancha) {
   guardar('bloqueos');
   return { ok: true, reservas, turnos };
 }
+// Turnos de hoy que siguen suspendidos por lluvia (los que todavía no empezaron).
+const suspendidosHoy = idCancha => DB.bloqueos.filter(b => b.id_cancha === idCancha && b.fecha === jornadaHoy() && b.tipo === 'lluvia' && inicioDe(b.fecha, b.hora).getTime() > Date.now());
+// Si para de llover, el personal levanta la suspensión: los turnos vuelven a estar libres y se avisa a la lista de espera.
+// Las reservas que ya se cancelaron por la lluvia no vuelven: la seña quedó como saldo a favor de cada cliente (RF07).
+function levantarSuspension(idCancha) {
+  exigir('empleado', 'administrador');
+  const quitar = suspendidosHoy(idCancha);
+  if (!quitar.length) return { ok: false, error: 'La cancha no tiene turnos suspendidos por lluvia.' };
+  DB.bloqueos = DB.bloqueos.filter(b => quitar.indexOf(b) < 0);
+  guardar('bloqueos');
+  quitar.forEach(b => turnoLiberado(b.id_cancha, b.fecha, b.hora));
+  return { ok: true, turnos: quitar.length };
+}
 
 /* ===================== Administración (RF08, RF11, RF12, CU08) ===================== */
 function guardarCancha(d) {
@@ -710,6 +737,14 @@ function bajaCancha(id) {
   if (futuras.length) return { ok: false, error: 'No se puede dar de baja: tiene ' + futuras.length + ' reserva(s) futura(s) activa(s).' };
   if (DB.turnosFijos.some(t => !t.fecha_baja && t.id_cancha === id)) return { ok: false, error: 'No se puede dar de baja: tiene turnos fijos vigentes.' };
   c.activa = false; guardar('canchas');
+  return { ok: true };
+}
+function reactivarCancha(id) {
+  exigir('administrador');
+  const c = canchaDe(id);
+  if (!c || c.activa) return { ok: false, error: 'La cancha no está dada de baja.' };
+  if (DB.canchas.some(x => x.activa && normaliza(x.nombre) === normaliza(c.nombre))) return { ok: false, error: 'Ya hay una cancha activa con ese nombre. Cambiale el nombre a una de las dos.' };
+  c.activa = true; guardar('canchas');
   return { ok: true };
 }
 function guardarTarifas(idCancha, precios) { // precios: { 'dia|franja': número|null }
@@ -803,6 +838,13 @@ function bajaEmpleado(id) {
   if (!p || p.activo === false) return { ok: false, error: 'El empleado no existe.' };
   if (p.rol === 'administrador') return { ok: false, error: 'No se puede dar de baja al administrador.' };
   p.activo = false; guardar('personal');
+  return { ok: true };
+}
+function reactivarEmpleado(id) {
+  exigir('administrador');
+  const p = personalDe(id);
+  if (!p || p.activo !== false) return { ok: false, error: 'El empleado no está dado de baja.' };
+  p.activo = true; p.intentos = 0; p.ingreso_bloqueado_hasta = null; guardar('personal');
   return { ok: true };
 }
 
@@ -1105,7 +1147,17 @@ function render() {
   window.scrollTo(0, y);
   relojes();
 }
-function irA(vista) { ui.vista = vista; ui.confirmando = null; ui.tfError = null; render(); window.scrollTo(0, 0); foco('main h1'); }
+// Cada sección queda en el historial del navegador: el botón Atrás vuelve a la sección anterior en lugar de salir del sitio.
+function irA(vista, sinHistorial) {
+  if (!sinHistorial && vista !== ui.vista) { try { history.pushState({ vista }, '', location.pathname + location.search); } catch (e) { /* file:// sin historial */ } }
+  ui.vista = vista; ui.confirmando = null; ui.tfError = null; render(); window.scrollTo(0, 0); foco('main h1');
+}
+window.addEventListener('popstate', ev => {
+  if (modalAbierto()) cerrarModal();
+  const v = ev.state && ev.state.vista;
+  if (v && (v === 'ingresoPersonal' || navDe().some(i => i[0] === v))) irA(v, true);
+  else irA(navDe()[0][0], true);
+});
 
 /* ---------- vistas ---------- */
 const VISTAS = {};
@@ -1416,7 +1468,10 @@ VISTAS.agenda = function () {
   if (!cans.length) return h + vacio('No hay canchas', 'El administrador todavía no cargó canchas.') + '</section></div>';
   h += '<div class="tabla-cont"><table class="agenda"><caption class="sr-only">Turnos por cancha y horario. Elegí un turno para ver el detalle.</caption><thead><tr><th scope="col"><span class="sr-only">Hora</span></th>' +
     cans.map(c => '<th scope="col"><div class="col-c">' + cuadro(c) + '<span><b>' + esc(c.nombre) + '</b><small>' + (c.techada ? 'Techada' : 'Descubierta') + '</small></span></div>' +
-      (!c.techada && esHoy ? '<button type="button" class="lluvia-b" data-act="agLluvia" data-cancha="' + c.id_cancha + '">' + I.lluvia + 'Suspender por lluvia</button>' : '') + '</th>').join('') + '</tr></thead><tbody>';
+      // Si la cancha quedó suspendida y después la marcaron como techada, igual se puede levantar.
+      (esHoy && (!c.techada || suspendidosHoy(c.id_cancha).length) ? (suspendidosHoy(c.id_cancha).length
+        ? '<button type="button" class="lluvia-b" data-act="agLevantar" data-cancha="' + c.id_cancha + '">' + I.sol + 'Levantar suspensión</button>'
+        : '<button type="button" class="lluvia-b" data-act="agLluvia" data-cancha="' + c.id_cancha + '">' + I.lluvia + 'Suspender por lluvia</button>') : '') + '</th>').join('') + '</tr></thead><tbody>';
   horasDelDia().forEach(hr => {
     const ahora = enCurso(f, hr);
     h += '<tr class="' + (ahora ? 'ahora ' : '') + (franjaDe(hr) === 'nocturna' ? 'noche' : '') + '"><th scope="row" class="h cond">' + hr + '</th>' + cans.map(c => celdaAgenda(c, f, hr)).join('') + '</tr>';
@@ -1466,6 +1521,7 @@ function panelAgenda() {
   if (A.modo === 'turno') { const r = reservaDe(A.idReserva); if (r && OCUPAN.indexOf(r.estado) >= 0) return panelTurno(r); A.modo = 'inicio'; }
   if (A.modo === 'cargar') return panelCargar();
   if (A.modo === 'lluvia') return panelLluvia();
+  if (A.modo === 'levantar') return panelLevantar();
   if (A.modo === 'info') return panelInfo();
   const ahora = Date.now();
   const prox = DB.reservas.filter(r => r.fecha === A.fecha && (r.estado === ESTADOS.CONF || r.estado === ESTADOS.PEND) && finDe(r.fecha, r.hora).getTime() > ahora).sort((a, b) => opMin(a.hora) - opMin(b.hora)).slice(0, 5);
@@ -1483,7 +1539,22 @@ function panelInfo() {
   if (s.tipo === 'bloqueado') txt = s.bloqueo.tipo === 'lluvia' ? 'La cancha está suspendida por lluvia: no se puede reservar.' : 'Bloqueada: ' + esc(s.bloqueo.motivo) + '. Los bloqueos los carga y los quita el administrador.';
   else if (s.tipo === 'fijo') txt = 'Es el turno fijo de ' + esc(nombreCompleto(clienteDe(s.turno.id_cliente))) + '. La reserva de esta semana se crea sola cuando faltan ' + SEMANAS_FIJO + ' semanas.';
   else if (s.tipo === 'sin_tarifa') txt = 'No hay precio cargado para este turno. El administrador lo carga en Tarifas.';
-  return '<h2 id="p-titulo" tabindex="-1">' + esc(c.nombre) + ' · ' + A.hora + ' a ' + horaFin(A.hora) + '</h2><p>' + txt + '</p><button type="button" class="enlace" data-act="agCerrar">Volver a la agenda</button>';
+  const levantar = s.tipo === 'bloqueado' && s.bloqueo.tipo === 'lluvia' && suspendidosHoy(c.id_cancha).length
+    ? '<div class="pila"><button type="button" class="btn ancho" data-act="agLevantar" data-cancha="' + c.id_cancha + '">' + I.sol + 'Levantar la suspensión</button></div>' : '';
+  return '<h2 id="p-titulo" tabindex="-1">' + esc(c.nombre) + ' · ' + A.hora + ' a ' + horaFin(A.hora) + '</h2><p>' + txt + '</p>' + levantar + '<button type="button" class="enlace" data-act="agCerrar">Volver a la agenda</button>';
+}
+function panelLevantar() {
+  const c = canchaDe(ui.ag.idCancha), sus = suspendidosHoy(c.id_cancha), hoy = jornadaHoy();
+  const canceladas = DB.reservas.filter(r => r.id_cancha === c.id_cancha && r.fecha === hoy && r.cancelada_por === 'complejo' && r.motivo_cancelacion === 'lluvia' && inicioDe(r.fecha, r.hora).getTime() > Date.now())
+    .sort((a, b) => opMin(a.hora) - opMin(b.hora));
+  if (!sus.length) return '<h2 id="p-titulo" tabindex="-1">' + esc(c.nombre) + '</h2><p>La cancha no tiene turnos suspendidos por lluvia.</p><button type="button" class="enlace" data-act="agCerrar">Volver a la agenda</button>';
+  return '<h2 id="p-titulo" tabindex="-1">Levantar la suspensión de la ' + esc(c.nombre) + '</h2>' +
+    '<p class="sub">Los ' + sus.length + ' turnos suspendidos, desde las ' + sus.map(b => b.hora).sort((a, b) => opMin(a) - opMin(b))[0] + ', vuelven a estar libres para reservar. Si alguien estaba en la lista de espera de esos turnos, se le avisa.</p>' +
+    (canceladas.length
+      ? '<div class="caja-v"><b>Las reservas canceladas por la lluvia no vuelven solas.</b> La seña ya quedó como saldo a favor de cada cliente. Si quieren jugar igual, escribiles para que reserven de nuevo:<ul class="lista-l">' +
+        canceladas.map(r => { const cli = clienteDe(r.id_cliente); return '<li>' + r.hora + ' · ' + esc(nombreCompleto(cli)) + ' · <a href="' + whatsappCliente(cli, 'Hola ' + cli.nombre + ', paró la lluvia y la ' + c.nombre + ' volvió a estar disponible. Tu seña te quedó como saldo a favor: si querés, reservá de nuevo el turno de las ' + r.hora + '.') + '" target="_blank" rel="noopener">WhatsApp</a></li>'; }).join('') + '</ul></div>'
+      : '') +
+    '<div class="pila"><button type="button" class="btn ancho" data-act="agSiLevantar" data-cancha="' + c.id_cancha + '">Levantar la suspensión</button><button type="button" class="btn-s ancho" data-act="agCerrar">No, dejarla suspendida</button></div>';
 }
 function panelTurno(r) {
   const A = ui.ag, c = canchaDe(r.id_cancha), cli = clienteDe(r.id_cliente), k = claveAg(r), E = ESTADO_AG[k];
@@ -1522,6 +1593,12 @@ function panelTurno(r) {
     h += '<div class="caja-b">Jugado. ' + cob.map(p => p.medio_pago === MEDIO_SALDO ? 'Se usaron ' + money(p.monto) + ' de saldo a favor.' : 'Se cobraron ' + money(p.monto) + ' en ' + esc(p.medio_pago.toLowerCase()) + '.').join(' ') + '</div>';
   } else if (r.estado === ESTADOS.AUS) {
     h += '<div class="caja-r">No se presentó. La seña no se devuelve y la ausencia cuenta para el reporte del cliente.</div>';
+  }
+  if ((r.estado === ESTADOS.REAL || r.estado === ESTADOS.AUS) && r.fecha === jornadaHoy()) {
+    h += A.confirmarCorregir === r.id_reserva
+      ? '<div class="caja-v"><b>¿Volver a Confirmada?</b> ' + (r.estado === ESTADOS.REAL ? 'Se anula el cobro registrado y, si se usó saldo a favor, vuelve a la cuenta del cliente.' : 'Se borra la ausencia.') + ' Usalo solo para corregir un error.' +
+        '<div class="acciones"><button type="button" class="btn" data-act="agSiCorregir" data-id="' + r.id_reserva + '">Sí, corregir</button><button type="button" class="btn-s" data-act="agNoCorregir">No</button></div></div>'
+      : '<button type="button" class="enlace" data-act="agCorregir" data-id="' + r.id_reserva + '">Me equivoqué: volver a Confirmada</button>';
   }
   return h + '<button type="button" class="enlace" data-act="agCerrar" style="margin-top:14px">Volver a la agenda</button>';
 }
@@ -1624,7 +1701,7 @@ function filasClientes(lista) {
 VISTAS.canchasAdm = function () {
   const bajas = DB.canchas.filter(c => !c.activa);
   return '<div class="pagina una"><div class="cab"><h1 id="titulo" tabindex="-1">Canchas</h1><button type="button" class="btn" data-act="nuevaCancha">Dar de alta una cancha</button></div>' + fichasCanchas(true) +
-    (bajas.length ? '<h2 class="sec-t">Canchas dadas de baja</h2><p class="sub">' + bajas.map(c => esc(c.nombre) + ' (' + esc(c.superficie) + ')').join(' · ') + '</p>' : '') + '</div>';
+    (bajas.length ? '<h2 class="sec-t">Canchas dadas de baja</h2><div class="hoja tabla-wrap"><table class="tabla"><tbody>' + bajas.map(c => '<tr><td>' + esc(c.nombre) + '</td><td>' + esc(c.superficie) + '</td><td>' + (c.techada ? 'Techada' : 'Descubierta') + '</td><td><button type="button" class="btn-s chico" data-act="reactivarCancha" data-id="' + c.id_cancha + '">Reactivar</button></td></tr>').join('') + '</tbody></table></div>' : '') + '</div>';
 };
 function modalCancha(id) {
   const c = id ? canchaDe(id) : { nombre: '', superficie: 'Césped sintético', techada: false };
@@ -1691,7 +1768,8 @@ VISTAS.personal = function () {
   const lista = DB.personal.slice().sort((a, b) => (a.activo === false ? 1 : 0) - (b.activo === false ? 1 : 0) || a.nombre.localeCompare(b.nombre));
   return '<div class="pagina una"><h1 id="titulo" tabindex="-1">Personal<small>Cuentas de acceso de los empleados (RF08).</small></h1>' +
     '<div class="hoja tabla-wrap"><table class="tabla"><thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>' + lista.map(p => '<tr><td>' + esc(p.nombre) + '</td><td>' + esc(p.usuario) + '</td><td>' + ROL_TXT[p.rol] + '</td><td>' + (p.activo === false ? 'Dado de baja' : 'Activo') + '</td><td>' +
-      (p.rol === 'empleado' && p.activo !== false ? '<div class="acciones" style="margin:0"><button type="button" class="btn-s chico" data-act="editarEmpleado" data-id="' + p.id_personal + '">Modificar</button><button type="button" class="btn-s chico peligro" data-act="bajaEmpleado" data-id="' + p.id_personal + '">Dar de baja</button></div>' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
+      (p.rol === 'empleado' && p.activo !== false ? '<div class="acciones" style="margin:0"><button type="button" class="btn-s chico" data-act="editarEmpleado" data-id="' + p.id_personal + '">Modificar</button><button type="button" class="btn-s chico peligro" data-act="bajaEmpleado" data-id="' + p.id_personal + '">Dar de baja</button></div>' : '') +
+      (p.rol === 'empleado' && p.activo === false ? '<button type="button" class="btn-s chico" data-act="reactivarEmpleado" data-id="' + p.id_personal + '">Reactivar</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="hoja"><h2>Dar de alta un empleado</h2><form data-form="empleado" novalidate><div class="grid-form"><label class="campo">Nombre<input name="nombre"></label><label class="campo">Usuario<input name="usuario" autocomplete="off"></label><label class="campo">Contraseña (8 o más)<input name="clave" type="password" autocomplete="new-password"></label></div>' +
     '<p class="error" id="form-error" role="alert"></p><div class="acciones"><button type="submit" class="btn">Dar de alta</button></div></form></div></div>';
 };
@@ -1874,6 +1952,23 @@ const ACT = {
     aviso('Turno cancelado. Quedó libre.');
     ui.ag = { fecha: ui.ag.fecha, modo: 'inicio' }; render(); foco('#p-titulo');
   },
+  agCorregir(t) { ui.ag.confirmarCorregir = Number(t.dataset.id); render(); foco('[data-act="agSiCorregir"]'); },
+  agNoCorregir() { ui.ag.confirmarCorregir = null; render(); },
+  agSiCorregir(t) {
+    const id = Number(t.dataset.id), r = reservaDe(id), out = corregirAsistencia(id);
+    if (!out.ok) return aviso(out.error, 'error');
+    anotar('Corregiste ' + r.hora + ' ' + canchaDe(r.id_cancha).nombre + ': volvió a Confirmada' + (out.anulado ? ' (anulado el cobro de ' + money(out.anulado) + ')' : ''));
+    aviso('Listo: el turno volvió a Confirmada.' + (out.anulado ? ' Devolvé los ' + money(out.anulado) + ' si ya los cobraste.' : ''));
+    ui.ag = { fecha: ui.ag.fecha, modo: 'turno', idReserva: id }; render(); foco('#p-titulo');
+  },
+  agLevantar(t) { ui.ag = { fecha: ui.ag.fecha, modo: 'levantar', idCancha: Number(t.dataset.cancha) }; render(); foco('#p-titulo'); },
+  agSiLevantar(t) {
+    const idC = Number(t.dataset.cancha), out = levantarSuspension(idC);
+    if (!out.ok) return aviso(out.error, 'error');
+    anotar('Levantaste la suspensión por lluvia de la ' + canchaDe(idC).nombre + ' (' + out.turnos + (out.turnos === 1 ? ' turno)' : ' turnos)'));
+    aviso('Suspensión levantada: ' + out.turnos + (out.turnos === 1 ? ' turno volvió' : ' turnos volvieron') + ' a estar libres.');
+    ui.ag = { fecha: ui.ag.fecha, modo: 'inicio' }; render(); foco('#p-titulo');
+  },
   agSiLluvia(t) {
     const out = suspenderPorLluvia(Number(t.dataset.cancha));
     if (!out.ok) return aviso(out.error, 'error');
@@ -1956,6 +2051,8 @@ const ACT = {
       '<label class="campo">Contraseña nueva<input name="clave" type="password" autocomplete="new-password"><span class="ayuda">Dejala vacía para no cambiarla.</span></label>' +
       '<p class="error" id="form-error" role="alert"></p><div class="acciones"><button type="button" class="btn-s" data-act="cerrarModal">Cancelar</button><button type="submit" class="btn">Guardar</button></div></form>');
   },
+  reactivarEmpleado(t) { const out = reactivarEmpleado(Number(t.dataset.id)); aviso(out.ok ? 'Empleado reactivado. Ya puede volver a entrar.' : out.error, out.ok ? 'ok' : 'error'); render(); },
+  reactivarCancha(t) { const out = reactivarCancha(Number(t.dataset.id)); aviso(out.ok ? 'Cancha reactivada. Revisá que tenga precios cargados en Tarifas.' : out.error, out.ok ? 'ok' : 'error'); render(); },
   bajaEmpleado(t) {
     const id = Number(t.dataset.id), p = personalDe(id);
     confirmar('Dar de baja al empleado', '<strong>' + esc(p.nombre) + '</strong> ya no va a poder entrar al sistema.', 'Dar de baja', () => { const out = bajaEmpleado(id); aviso(out.ok ? 'Empleado dado de baja.' : out.error, out.ok ? 'ok' : 'error'); render(); }, true);
@@ -2117,6 +2214,7 @@ function iniciar() {
   restaurarSesion();
   if (location.hash === '#personal' && !esPersonal()) ui.vista = 'ingresoPersonal';
   render();
+  try { history.replaceState({ vista: ui.vista }, ''); } catch (e) { /* file:// sin historial */ }
   setInterval(() => { if (relojes()) tick(); }, 1000);
   setInterval(tick, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });

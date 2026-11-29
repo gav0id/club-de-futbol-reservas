@@ -26,8 +26,10 @@ También se puede crear un cliente nuevo desde *Reservar* o *Mis reservas* (nomb
 ## Qué hace cada rol
 
 - **Cliente:** ve la grilla de turnos sin iniciar sesión, con el precio de cada horario. Reserva aceptando la política de cancelación, paga la seña (Mercado Pago simulado) con cuenta regresiva del plazo, comparte la reserva por WhatsApp con el precio por jugador, la agrega al calendario y la repite la semana siguiente. En *Mis reservas* ve sus avisos, cancela (con la consecuencia sobre la seña explicada antes), maneja sus listas de espera y su saldo a favor, y puede activar las notificaciones del navegador. La sesión queda abierta en el dispositivo.
-- **Empleado:** agenda del día en grilla por cancha y horario, con un color, un ícono y un texto por estado. Desde cada turno: cobra el saldo (efectivo, transferencia o Mercado Pago), marca presente o ausente, verifica el DNI la primera vez, escribe al cliente por WhatsApp, cancela a pedido del cliente y restablece el PIN. Desde un turno libre carga reservas telefónicas, de WhatsApp o presenciales (también turnos fijos). Suspende canchas descubiertas por lluvia. Lista de turnos fijos y de clientes.
-- **Administrador:** lo del empleado, más canchas (alta, modificación, baja), tarifas, horarios, bloqueos, reportes, bloqueo de clientes y cuentas del personal.
+- **Empleado:** agenda del día en grilla por cancha y horario, con un color, un ícono y un texto por estado. Desde cada turno: cobra el saldo (efectivo, transferencia o Mercado Pago), marca presente o ausente, verifica el DNI la primera vez, escribe al cliente por WhatsApp, cancela a pedido del cliente y restablece el PIN. Desde un turno libre carga reservas telefónicas, de WhatsApp o presenciales (también turnos fijos). Suspende canchas descubiertas por lluvia y levanta la suspensión si para de llover. Si se equivoca al marcar presente o ausente, lo corrige el mismo día (se anula el cobro y vuelve el saldo a favor usado). Lista de turnos fijos y de clientes.
+- **Administrador:** lo del empleado, más canchas (alta, modificación, baja y reactivación), tarifas, horarios, bloqueos, reportes, bloqueo de clientes y cuentas del personal (alta, modificación, baja y reactivación).
+
+El botón Atrás del navegador vuelve a la sección anterior del sitio.
 
 ## Reglas que aplica el sistema
 

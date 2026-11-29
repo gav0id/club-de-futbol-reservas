@@ -93,7 +93,10 @@ h1 small { display: block; font-size: 15px; font-weight: 500; color: var(--tx2);
 .btn-s.peligro { color: var(--error); }
 .btn-s.chico, .btn.chico { min-height: 36px; font-size: 14px; padding: 0 12px; }
 .ancho { width: 100%; }
-.enlace { background: none; border: 0; padding: 0; font-size: 14px; color: var(--celeste-d); text-decoration: underline; text-align: left; }
+/* Los enlaces sueltos (Volver, Ya tengo cuenta...) van cada uno en su línea; dentro de un texto quedan en línea. */
+.enlace { display: block; width: fit-content; margin-top: 12px; background: none; border: 0; padding: 0; font-size: 14px; color: var(--celeste-d); text-decoration: underline; text-align: left; }
+.vacio .enlace { display: inline; margin-top: 0; font-size: inherit; }
+.registro .enlace, .sec-t .enlace { margin-top: 0; }
 .acciones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
 .pila { display: grid; gap: 8px; margin-top: 12px; }
 
