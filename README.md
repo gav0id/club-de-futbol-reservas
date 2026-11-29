@@ -10,42 +10,52 @@ HTML5 + CSS3 + JavaScript puro. Sin frameworks, sin dependencias, sin CDN, sin b
 
 ## Usuarios de demostración (datos ficticios)
 
-| Rol | Usuario o correo | Contraseña |
-|---|---|---|
-| Cliente | `cliente1@demo.local` | `Cliente123` |
-| Cliente (con saldo a favor) | `cliente2@demo.local` | `Cliente123` |
-| Empleado | `empleado` | `Empleado123` |
-| Administrador | `admin` | `Admin123` |
+Los clientes entran con **DNI y PIN de 4 números**. El personal entra desde el enlace *Ingreso del personal* (al pie de la página, o `index.html#personal`) con usuario y contraseña.
 
-También se puede registrar un cliente nuevo desde la pestaña "Registrarme".
+| Rol | Ingreso | Clave |
+|---|---|---|
+| Cliente (con saldo a favor) | DNI `30111222` | PIN `1234` |
+| Cliente (con saldo a favor y turno fijo) | DNI `30222333` | PIN `1234` |
+| Cliente con DNI sin verificar | DNI `40333444` | PIN `1234` |
+| Cliente bloqueado | DNI `39444555` | PIN `1234` |
+| Empleado | usuario `empleado` | `Empleado123` |
+| Administrador | usuario `admin` | `Admin123` |
+
+También se puede crear un cliente nuevo desde *Reservar* o *Mis reservas* (nombre, apellido, DNI, teléfono y PIN).
 
 ## Qué hace cada rol
 
-- **Cliente:** reservar (fecha, cancha y horario, confirmar, pagar seña), ver canchas y precios, Mis reservas (pagar seña, cancelar), saldo a favor, correos simulados.
-- **Empleado:** agenda del día (cobrar saldo, presente o ausente), disponibilidad y carga de reservas telefónicas, de WhatsApp o presenciales a clientes ya registrados (búsqueda por nombre o teléfono), turnos fijos.
-- **Administrador:** lo del empleado, más canchas (alta, modificación, baja), tarifas, horarios y duración, bloqueos por mantenimiento y reportes.
+- **Cliente:** ve la grilla de turnos sin iniciar sesión, con el precio de cada horario. Reserva aceptando la política de cancelación, paga la seña (Mercado Pago simulado) con cuenta regresiva del plazo, comparte la reserva por WhatsApp con el precio por jugador, la agrega al calendario y la repite la semana siguiente. En *Mis reservas* ve sus avisos, cancela (con la consecuencia sobre la seña explicada antes), maneja sus listas de espera y su saldo a favor, y puede activar las notificaciones del navegador. La sesión queda abierta en el dispositivo.
+- **Empleado:** agenda del día en grilla por cancha y horario, con un color, un ícono y un texto por estado. Desde cada turno: cobra el saldo (efectivo, transferencia o Mercado Pago), marca presente o ausente, verifica el DNI la primera vez, escribe al cliente por WhatsApp, cancela a pedido del cliente y restablece el PIN. Desde un turno libre carga reservas telefónicas, de WhatsApp o presenciales (también turnos fijos). Suspende canchas descubiertas por lluvia. Lista de turnos fijos y de clientes.
+- **Administrador:** lo del empleado, más canchas (alta, modificación, baja), tarifas, horarios, bloqueos, reportes, bloqueo de clientes y cuentas del personal.
 
-## Parámetros configurables por el administrador (RF12)
+## Reglas que aplica el sistema
 
-Horario de apertura y cierre, duración de los turnos, **hora de inicio de la franja nocturna**, **plazo para pagar la seña** y precios por cancha, día y franja.
-Los valores iniciales (apertura 10:00, cierre 01:00, turnos de 60 minutos, nocturna desde las 20:00, plazo de 60 minutos) y los precios son de demostración y se pueden cambiar en la aplicación.
+- Cada turno dura una hora (RN01). La seña es el 50 % y se paga solo en línea (RN03).
+- Plazo de la seña: lo fija el administrador y se cuenta desde que se crea la reserva. En los turnos fijos vence 24 h antes de cada turno (RF06).
+- Un cliente puede tener una sola reserva sin pagar a la vez, sin contar las de turnos fijos. Con el DNI sin verificar, una sola reserva futura (RF06, RF16).
+- Cancelación: con 24 h o más la seña queda a favor; con menos, se pierde; sin seña pagada, sin cargo. Si cancela el complejo (lluvia, mantenimiento), la seña queda siempre a favor y se avisa al cliente (RF07, RN04).
+- Turno fijo: vigente hasta que se da de baja. El sistema mantiene creadas las reservas de las próximas 4 semanas y genera la siguiente cada semana, con el precio vigente (RF13).
+- Lista de espera: cuando un turno ocupado se libera, se avisa a todos los anotados y se lo queda el primero que reserva (RF22).
+- Los turnos de las 00:00 pertenecen a la jornada del día anterior (RF02, RF05).
+- PIN y contraseñas con hash; 5 intentos fallidos bloquean el ingreso 15 minutos (RNF04).
 
 ## Simulaciones
 
-Mercado Pago y el envío de correos son **simulados** (primera versión): no se conecta con ningún servicio externo ni se piden datos de tarjeta. Los correos se ven en "Mis correos" (cliente) y "Correos simulados" (administrador).
+Mercado Pago está **simulado** (primera versión): no se conecta con ningún servicio externo ni se piden datos de tarjeta. El sistema **no envía correos ni SMS**: los avisos se ven en *Mis reservas* y, si el cliente lo permite, como notificaciones del navegador. WhatsApp solo se abre con el mensaje ya escrito.
 
 ## Persistencia y limitaciones
 
 - Los datos se guardan en `localStorage`: quedan solo en ese navegador y dispositivo. **También al publicarlo en Vercel:** cada visitante tiene sus propios datos y no se comparten ni se sincronizan.
-- Las contraseñas se guardan con hash (PBKDF2-HMAC-SHA256, sal aleatoria, 10.000 iteraciones), nunca en texto plano. Al no haber servidor, los permisos por rol se controlan solo en el navegador y quien abra las herramientas de desarrollo puede ver o modificar `localStorage`. No es seguridad real: para eso hace falta un servidor. Además, los usuarios de demostración son públicos en este README.
+- PIN y contraseñas se guardan con hash (PBKDF2-HMAC-SHA256, sal aleatoria, 10.000 iteraciones), nunca en texto plano. Al no haber servidor, los permisos se controlan solo en el navegador y quien abra las herramientas de desarrollo puede ver o modificar `localStorage`. No es seguridad real: para eso hace falta un servidor. Los usuarios de demostración son públicos en este README.
 - Para volver a los datos de demostración: consola del navegador (F12) y `localStorage.clear(); location.reload()`.
 
 ## Decisiones de implementación (donde el documento no precisa)
 
-- Atributos técnicos agregados al modelo, sin quitar ninguno: `Cancha.activa` (baja lógica), `Reserva.creada_en` (plazo de la seña), `Reserva.canal`, `Pago.saldo_aplicado` (parte pagada con saldo a favor; `Pago.monto` es el dinero realmente cobrado).
+- Atributos técnicos agregados al modelo: `Cancha.activa` (baja lógica), `Reserva.creada_en` (plazo de la seña), `Reserva.canal`, `Reserva.cancelada_por` (cliente o complejo), `Pago.saldo_aplicado` (parte pagada con saldo a favor; `Pago.monto` es el dinero realmente cobrado), `Personal.activo`, y en `Cliente` los intentos fallidos de PIN y la fecha de consentimiento de datos.
 - Una reserva pendiente se libera al vencer el plazo o cuando empieza el turno.
-- El horario 00:00 a 01:00 pertenece a la jornada del día anterior.
-- Turno fijo: se genera una reserva por semana hasta la fecha elegida (el modelo no tiene campo de fecha de fin). Al baja, las pendientes pasan a Liberada y las confirmadas siguen la política de 24 horas. Como cada reserva nace pendiente de seña, se libera si el cliente no paga a tiempo (misma regla RF06).
-- Baja de cancha: no se permite si tiene reservas futuras pendientes o confirmadas.
-- Ingresos: dinero cobrado (señas y saldos); el saldo a favor aplicado no cuenta como ingreso nuevo. Ocupación: turnos confirmados, realizados o ausentes.
-- Se puede quitar un bloqueo (para corregir errores).
+- Al dar de baja un turno fijo, las reservas sin seña se liberan y las confirmadas siguen la política de 24 horas.
+- El reporte de cancelaciones y ausencias por cliente no cuenta las suspensiones del complejo.
+- Baja de cancha: no se permite si tiene reservas futuras activas o turnos fijos vigentes.
+- Ingresos: dinero cobrado (señas y saldos); el saldo a favor aplicado no cuenta como ingreso nuevo. Ocupación: turnos confirmados, jugados o con ausencia.
+- El administrador puede quitar un bloqueo (para corregir errores); si alguien estaba en lista de espera de ese turno, se le avisa.
