@@ -52,7 +52,9 @@ Mercado Pago está **simulado** (primera versión): no se conecta con ningún se
 
 ## Decisiones de implementación (donde el documento no precisa)
 
-- Atributos técnicos agregados al modelo: `Cancha.activa` (baja lógica), `Reserva.creada_en` (plazo de la seña), `Reserva.canal`, `Reserva.cancelada_por` (cliente o complejo), `Pago.saldo_aplicado` (parte pagada con saldo a favor; `Pago.monto` es el dinero realmente cobrado), `Personal.activo`, y en `Cliente` los intentos fallidos de PIN y la fecha de consentimiento de datos.
+- Atributos técnicos agregados al modelo: `Cancha.activa` (baja lógica), `Reserva.creada_en` (plazo de la seña), `Reserva.canal`, `Reserva.cancelada_por` (cliente o complejo), `Reserva.politica_aceptada` (RF23), `Personal.activo`, y en `Cliente` y `Personal` los intentos fallidos de ingreso; en `Cliente`, también la fecha de consentimiento de datos.
+- El uso del saldo a favor se registra como un pago propio con medio "saldo a favor" (casos de uso 9.4 y 9.5).
+- Las reservas que no hizo el cliente desde la página (cargadas por el personal, de turnos fijos o repetidas con un botón) piden aceptar la política de cancelación al pagar la seña (RF23).
 - Una reserva pendiente se libera al vencer el plazo o cuando empieza el turno.
 - Al dar de baja un turno fijo, las reservas sin seña se liberan y las confirmadas siguen la política de 24 horas.
 - El reporte de cancelaciones y ausencias por cliente no cuenta las suspensiones del complejo.

@@ -34,6 +34,7 @@ const PIN_ESPERA_MIN = 15;       // RNF04
 const SESION_DIAS = 90;          // RF18
 const JUGADORES = 10;            // RF19: precio por jugador
 const DIAS_A_LA_VISTA = 14;
+const TEXTO_POLITICA = 'Si cancelás con 24 h o más de anticipación, la seña te queda como saldo a favor. Con menos de 24 h, la perdés.';
 const PBKDF2_ITER = 10000;
 const COLORES = [['var(--c1)', '#fff'], ['var(--c2)', 'var(--tx)'], ['var(--c3)', '#fff'], ['var(--c4)', '#fff']];
 
@@ -214,7 +215,14 @@ const reservaDe = id => DB.reservas.find(r => r.id_reserva === id);
 const canchasActivas = () => DB.canchas.filter(c => c.activa);
 const pagosDe = id => DB.pagos.filter(p => p.id_reserva === id);
 const senaDe = precio => round2(precio * PORC_SENA);
-const senaPagada = r => round2(pagosDe(r.id_reserva).filter(p => p.tipo === 'seña').reduce((a, p) => a + p.monto + (p.saldo_aplicado || 0), 0));
+const MEDIO_SALDO = 'Saldo a favor';
+const senaPagada = r => round2(pagosDe(r.id_reserva).filter(p => p.tipo === 'seña').reduce((a, p) => a + p.monto, 0));
+// El uso del saldo a favor queda como un pago propio, con medio "saldo a favor" (casos de uso 9.4 y 9.5).
+function registrarPagos(r, tipo, aPagar, medio, aplicado, idPersonal) {
+  const fecha = new Date().toISOString();
+  if (aplicado > 0) DB.pagos.push({ id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: idPersonal, tipo, monto: aplicado, medio_pago: MEDIO_SALDO, fecha });
+  if (aPagar > 0) DB.pagos.push({ id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: idPersonal, tipo, monto: aPagar, medio_pago: medio, fecha });
+}
 const nombreCompleto = c => c ? c.nombre + ' ' + c.apellido : '';
 const colorDe = c => COLORES[(c.id_cancha - 1) % COLORES.length];
 
@@ -284,7 +292,7 @@ function iniciarSesionCliente(dniRaw, pin) {
     if (c.intentos >= PIN_INTENTOS) {
       c.intentos = 0; c.ingreso_bloqueado_hasta = new Date(Date.now() + PIN_ESPERA_MIN * 60000).toISOString();
       msg = 'Hubo ' + PIN_INTENTOS + ' intentos fallidos. El ingreso queda bloqueado ' + PIN_ESPERA_MIN + ' minutos.';
-    } else if (PIN_INTENTOS - c.intentos <= 2) msg += ' Te quedan ' + (PIN_INTENTOS - c.intentos) + ' intentos.';
+    } else if (PIN_INTENTOS - c.intentos <= 2) msg += PIN_INTENTOS - c.intentos === 1 ? ' Te queda 1 intento.' : ' Te quedan ' + (PIN_INTENTOS - c.intentos) + ' intentos.';
     guardar('clientes');
     return { ok: false, error: msg, campo: 'pin' };
   }
@@ -297,8 +305,22 @@ function iniciarSesionPersonal(usuario, clave) {
   const u = (usuario || '').trim().toLowerCase();
   if (!u || !clave) return { ok: false, error: 'Escribí tu usuario y tu contraseña.' };
   const p = DB.personal.find(x => x.usuario.toLowerCase() === u && x.activo !== false);
-  if (p && verificaClave(clave, p.contrasena)) { sesion = { rol: p.rol, id: p.id_personal }; guardarSesion(); return { ok: true }; }
-  return { ok: false, error: 'Usuario o contraseña incorrectos.' };
+  if (!p) return { ok: false, error: 'Usuario o contraseña incorrectos.' };
+  // RNF04: el bloqueo por intentos fallidos vale también para las cuentas del personal.
+  if (p.ingreso_bloqueado_hasta && Date.now() < new Date(p.ingreso_bloqueado_hasta).getTime()) {
+    return { ok: false, error: 'Por seguridad, el ingreso a esta cuenta está bloqueado hasta las ' + horaDe(new Date(p.ingreso_bloqueado_hasta)) + '.' };
+  }
+  if (!verificaClave(clave, p.contrasena)) {
+    p.intentos = (p.intentos || 0) + 1;
+    let msg = 'Usuario o contraseña incorrectos.';
+    if (p.intentos >= PIN_INTENTOS) { p.intentos = 0; p.ingreso_bloqueado_hasta = new Date(Date.now() + PIN_ESPERA_MIN * 60000).toISOString(); msg = 'Hubo ' + PIN_INTENTOS + ' intentos fallidos. El ingreso queda bloqueado ' + PIN_ESPERA_MIN + ' minutos.'; }
+    else if (PIN_INTENTOS - p.intentos <= 2) msg += PIN_INTENTOS - p.intentos === 1 ? ' Te queda 1 intento.' : ' Te quedan ' + (PIN_INTENTOS - p.intentos) + ' intentos.';
+    guardar('personal');
+    return { ok: false, error: msg };
+  }
+  p.intentos = 0; p.ingreso_bloqueado_hasta = null; guardar('personal');
+  sesion = { rol: p.rol, id: p.id_personal }; guardarSesion();
+  return { ok: true };
 }
 function cerrarSesion() { sesion = null; guardarSesion(); }
 
@@ -371,7 +393,7 @@ function anotarEspera(idCancha, fecha, hora) {
   if (s.tipo !== 'ocupado' && s.tipo !== 'fijo') return { ok: false, error: 'Solo podés anotarte en la lista de espera de un turno ocupado.' };
   if (s.reserva && s.reserva.id_cliente === sesion.id) return { ok: false, error: 'Ese turno ya es tuyo.' };
   if (DB.esperas.some(w => w.id_cliente === sesion.id && w.id_cancha === idCancha && w.fecha === fecha && w.hora === hora)) return { ok: true };
-  DB.esperas.push({ id_espera: nextId('esperas'), id_cliente: sesion.id, id_cancha: idCancha, fecha, hora, creada: new Date().toISOString() });
+  DB.esperas.push({ id_espera: nextId('esperas'), id_cliente: sesion.id, id_cancha: idCancha, fecha, hora, fecha_anotacion: new Date().toISOString() });
   guardar('esperas');
   return { ok: true };
 }
@@ -432,9 +454,12 @@ function crearReserva(d) {
   guardar('reservas', 'esperas');
   return { ok: true, reserva: r };
 }
-function crearReservaCliente(idCancha, fecha, hora) {
+// aceptoPolitica: el cliente ya aceptó la política de cancelación en la página (RF23).
+function crearReservaCliente(idCancha, fecha, hora, aceptoPolitica) {
   exigir('cliente');
-  return crearReserva({ idCliente: sesion.id, idCancha, fecha, hora, canal: 'Web' });
+  const out = crearReserva({ idCliente: sesion.id, idCancha, fecha, hora, canal: 'Web' });
+  if (out.ok && aceptoPolitica) { out.reserva.politica_aceptada = new Date().toISOString(); guardar('reservas'); }
+  return out;
 }
 function crearReservaPersonal(idCliente, idCancha, fecha, hora, canal) {
   exigir('empleado', 'administrador');
@@ -450,18 +475,23 @@ function planSena(r) {
   return { sena, aplicado, aPagar: round2(sena - aplicado) };
 }
 // resultadoMP: 'aprobado' | 'rechazado' (Mercado Pago simulado)
-function pagarSena(idReserva, resultadoMP) {
+function pagarSena(idReserva, resultadoMP, aceptoPolitica) {
   exigir('cliente');
   liberarVencidas();
   const r = reservaDe(idReserva);
   if (!r || r.id_cliente !== sesion.id) return { ok: false, error: 'La reserva no existe.' };
   if (r.estado === ESTADOS.LIB) return { ok: false, error: 'El plazo para pagar la seña venció y el turno se liberó.' };
   if (r.estado !== ESTADOS.PEND) return { ok: false, error: 'La reserva no está pendiente de seña.' };
+  // RF23: antes de pagar, el cliente tiene que haber aceptado la política de cancelación.
+  if (!r.politica_aceptada) {
+    if (!aceptoPolitica) return { ok: false, politica: true, error: 'Para pagar tenés que aceptar la política de cancelación.' };
+    r.politica_aceptada = new Date().toISOString(); guardar('reservas');
+  }
   const plan = planSena(r);
   if (plan.aPagar > 0 && resultadoMP !== 'aprobado') return { ok: false, rechazado: true, error: 'Mercado Pago rechazó el pago. La reserva sigue pendiente hasta que venza el plazo.' };
   const cli = clienteDe(r.id_cliente);
   cli.saldo_a_favor = round2((cli.saldo_a_favor || 0) - plan.aplicado);
-  DB.pagos.push({ id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: null, tipo: 'seña', monto: plan.aPagar, medio_pago: plan.aPagar > 0 ? 'Mercado Pago' : 'Saldo a favor', fecha: new Date().toISOString(), saldo_aplicado: plan.aplicado });
+  registrarPagos(r, 'seña', plan.aPagar, 'Mercado Pago', plan.aplicado, null);
   r.estado = ESTADOS.CONF;
   guardar('clientes', 'pagos', 'reservas');
   crearAviso(r.id_cliente, 'confirmada', 'Reserva confirmada: ' + canchaDe(r.id_cancha).nombre + ', ' + diaAmigable(r.fecha) + ' a las ' + r.hora + '.' + (plan.aPagar ? '' : ' La seña se pagó con tu saldo a favor.'));
@@ -526,7 +556,7 @@ function registrarPresenteYCobro(idReserva, medio, dniVisto) {
   if (plan.aCobrar > 0 && MEDIOS.indexOf(medio) < 0) return { ok: false, error: 'Elegí cómo paga.', campo: 'medio' };
   if (!cli.verificado) marcarVerificado(cli);
   cli.saldo_a_favor = round2((cli.saldo_a_favor || 0) - plan.aplicado);
-  DB.pagos.push({ id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: sesion.id, tipo: 'saldo', monto: plan.aCobrar, medio_pago: plan.aCobrar > 0 ? medio : 'Saldo a favor', fecha: new Date().toISOString(), saldo_aplicado: plan.aplicado });
+  registrarPagos(r, 'saldo', plan.aCobrar, medio, plan.aplicado, sesion.id);
   r.estado = ESTADOS.REAL; r.asistencia = 'presente';
   guardar('clientes', 'pagos', 'reservas');
   return { ok: true, plan };
@@ -752,6 +782,21 @@ function crearEmpleado(d) {
   guardar('personal');
   return { ok: true };
 }
+// RF08: el administrador modifica la cuenta de un empleado (nombre, usuario y, si se escribe, una contraseña nueva).
+function modificarEmpleado(id, d) {
+  exigir('administrador');
+  const p = personalDe(id);
+  if (!p || p.activo === false || p.rol !== 'empleado') return { ok: false, error: 'El empleado no existe.' };
+  const nombre = (d.nombre || '').trim(), usuario = (d.usuario || '').trim().toLowerCase(), clave = d.clave || '';
+  if (!nombre) return { ok: false, error: 'Escribí el nombre.' };
+  if (!/^[a-z0-9._-]{3,}$/.test(usuario)) return { ok: false, error: 'El usuario tiene que tener 3 caracteres o más (letras, números, punto o guion).' };
+  if (DB.personal.some(x => x.id_personal !== id && x.usuario.toLowerCase() === usuario)) return { ok: false, error: 'Ya existe ese usuario.' };
+  if (clave && clave.length < 8) return { ok: false, error: 'La contraseña nueva tiene que tener 8 caracteres o más.' };
+  p.nombre = nombre; p.usuario = usuario;
+  if (clave) { p.contrasena = hashClave(clave); p.intentos = 0; p.ingreso_bloqueado_hasta = null; }
+  guardar('personal');
+  return { ok: true };
+}
 function bajaEmpleado(id) {
   exigir('administrador');
   const p = personalDe(id);
@@ -775,7 +820,7 @@ function reporteIngresos(desde, hasta) {
   const porDia = {}, porMes = {}; let total = 0;
   DB.pagos.forEach(p => {
     const d = fmtFecha(new Date(p.fecha));
-    if (d < desde || d > hasta || !p.monto) return;
+    if (d < desde || d > hasta || !p.monto || p.medio_pago === MEDIO_SALDO) return;   // el saldo a favor usado no es ingreso nuevo
     porDia[d] = round2((porDia[d] || 0) + p.monto);
     const m = d.slice(0, 7); porMes[m] = round2((porMes[m] || 0) + p.monto);
     total = round2(total + p.monto);
@@ -823,7 +868,8 @@ function sembrarDemo() {
   const res = o => mk('reservas', { id_reserva: nextId('reservas'), id_cliente: o.cliente, id_cancha: o.cancha, id_personal: o.personal || null, id_turno_fijo: o.tf || null, fecha: o.fecha, hora: o.hora, precio: tarifaDe(o.cancha, o.fecha, o.hora), estado: o.estado, asistencia: o.asistencia || null, canal: o.canal === undefined ? 'Web' : o.canal, creada_en: o.creada || isoEn(o.fecha, o.hora, -3 * 1440), cancelada_por: o.cancelada_por || null, motivo_cancelacion: o.motivo || null });
   const pago = (r, tipo, medio, personal, fecha, aplicado) => {
     const monto = tipo === 'seña' ? senaDe(r.precio) : round2(r.precio - senaDe(r.precio));
-    mk('pagos', { id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: personal || null, tipo, monto: round2(monto - (aplicado || 0)), medio_pago: medio, fecha, saldo_aplicado: aplicado || 0 });
+    if (aplicado) mk('pagos', { id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: personal || null, tipo, monto: aplicado, medio_pago: MEDIO_SALDO, fecha });
+    mk('pagos', { id_pago: nextId('pagos'), id_reserva: r.id_reserva, id_personal: personal || null, tipo, monto: round2(monto - (aplicado || 0)), medio_pago: medio, fecha });
   };
   // Historial (últimos 28 días), determinístico para poder probar los reportes
   let semilla = 67;
@@ -880,7 +926,7 @@ function sembrarDemo() {
   });
   // Cliente 1 en lista de espera de un turno ocupado de hoy
   const ocup = DB.reservas.find(r => r.fecha === hoy && r.id_cliente === c2.id_cliente && r.estado === ESTADOS.CONF);
-  if (ocup) mk('esperas', { id_espera: nextId('esperas'), id_cliente: c1.id_cliente, id_cancha: ocup.id_cancha, fecha: hoy, hora: ocup.hora, creada: ahoraIso });
+  if (ocup) mk('esperas', { id_espera: nextId('esperas'), id_cliente: c1.id_cliente, id_cancha: ocup.id_cancha, fecha: hoy, hora: ocup.hora, fecha_anotacion: ahoraIso });
   mk('bloqueos', { id_bloqueo: nextId('bloqueos'), id_cancha: k3.id_cancha, fecha: addDias(hoy, 5), hora: '10:00', motivo: 'Mantenimiento del césped (demo)', tipo: 'mantenimiento' });
   mk('bloqueos', { id_bloqueo: nextId('bloqueos'), id_cancha: k3.id_cancha, fecha: addDias(hoy, 5), hora: '11:00', motivo: 'Mantenimiento del césped (demo)', tipo: 'mantenimiento' });
   guardar();
@@ -1151,7 +1197,8 @@ function resumenReserva() {
     (saldo ? '<div class="menos"><dt>Saldo a favor</dt><dd>− ' + money(saldo) + '</dd></div>' : '') + '</dl>';
   let cuerpo;
   if (fase === 'confirmado') {
-    const pagos = pagosDe(r.id_reserva).filter(x => x.tipo === 'seña'), pagado = pagos.reduce((a, x) => a + x.monto, 0), usado = pagos.reduce((a, x) => a + (x.saldo_aplicado || 0), 0);
+    const pagos = pagosDe(r.id_reserva).filter(x => x.tipo === 'seña');
+    const pagado = pagos.filter(x => x.medio_pago !== MEDIO_SALDO).reduce((a, x) => a + x.monto, 0), usado = pagos.filter(x => x.medio_pago === MEDIO_SALDO).reduce((a, x) => a + x.monto, 0);
     cuerpo = '<div class="ok-cab">' + I.tilde + '<h2 id="res-titulo" tabindex="-1">Reserva confirmada</h2></div>' + filas +
       '<p class="nota">Pagaste ' + money(pagado) + ' de seña' + (usado ? ' y usaste ' + money(usado) + ' de saldo a favor' : '') + '. Los otros ' + money(round2(p - sena)) + ' los pagás en el complejo.</p>' + lluvia +
       '<p class="nota">En el complejo te buscan por tu DNI.</p>' +
@@ -1162,7 +1209,7 @@ function resumenReserva() {
     cuerpo = '<h2 id="res-titulo" tabindex="-1">Tu turno</h2>' + filas +
       '<div class="sena"><span>Seña ahora</span><b class="cond">' + money(aPagar) + '</b></div>' +
       '<p class="nota">Los otros ' + money(round2(p - sena)) + ' los pagás en el complejo.</p>' + lluvia +
-      '<div class="politica"><p><b>Política de cancelación.</b> Si cancelás con 24 h o más de anticipación, la seña te queda como saldo a favor. Con menos de 24 h, la perdés.</p>' +
+      '<div class="politica"><p><b>Política de cancelación.</b> ' + TEXTO_POLITICA + '</p>' +
         '<label class="tilde"><input type="checkbox" id="acepto"' + (R.acepta ? ' checked' : '') + (R.errorPolitica ? ' aria-invalid="true" aria-describedby="pol-err"' : '') + '><span>Acepto la política de cancelación</span></label>' +
         '<p class="error" id="pol-err">' + (R.errorPolitica ? 'Marcá la casilla para seguir.' : '') + '</p></div>' +
       '<p class="nota">Al reservar, el turno queda retenido ' + (C().plazo || 0) + ' minutos mientras pagás.</p>' +
@@ -1183,7 +1230,7 @@ function accionReservar() {
   if (!R.idCancha) return;
   if (!R.acepta) { R.errorPolitica = true; ui.abierto = true; render(); foco('#acepto'); return; }
   if (!esCliente()) return pedirIngreso({ tipo: 'reservar' });
-  const out = crearReservaCliente(R.idCancha, R.fecha, R.hora);
+  const out = crearReservaCliente(R.idCancha, R.fecha, R.hora, true);
   if (!out.ok) { aviso(out.error, 'error'); render(); return; }
   R.idReserva = out.reserva.id_reserva; R.despues = false;
   anunciar('Turno retenido. Tenés ' + C().plazo + ' minutos para pagar la seña.');
@@ -1223,20 +1270,22 @@ function tarjetaReserva(r) {
   if (r.estado === ESTADOS.PEND) {
     const pl = planSena(r), v = vencimientoDe(r);
     medio = r.id_turno_fijo && v.getTime() - Date.now() > 3 * 3600000
-      ? '<p class="plazo">Tenés hasta ' + (diaAmigable(fmtFecha(v)) === 'hoy' || diaAmigable(fmtFecha(v)) === 'mañana' ? diaAmigable(fmtFecha(v)) : 'el ' + diaAmigable(fmtFecha(v))) + ' a las ' + horaDe(v) + ' para pagar la seña (24 h antes del turno). Si no, se libera solo esta fecha.</p>'
+      ? '<p class="plazo">Te quedan <b>' + faltan(v.getTime() - Date.now()) + '</b> para pagar la seña: vence ' + diaAmigable(fmtFecha(v)) + ' a las ' + horaDe(v) + ', 24 h antes del turno. Si no, se libera solo esta fecha.</p>'
       : '<div class="reloj"><b class="cond" data-vence="' + v.getTime() + '" aria-hidden="true"></b><span>para pagar la seña. Si no, el turno se libera a las ' + horaDe(v) + '.</span></div>';
     medio += '<p class="plata-l">Seña ' + money(pl.sena) + (pl.aplicado ? (pl.aPagar ? ' − ' + money(pl.aplicado) + ' de saldo a favor = <b>' + money(pl.aPagar) + '</b>' : ', la cubre toda tu saldo a favor') : '') + '. El resto, ' + money(round2(p - sena)) + ', en el complejo.</p>';
     acc = '<button type="button" class="btn" data-act="pagar" data-id="' + r.id_reserva + '">' + (pl.aPagar ? 'Pagar ' + money(pl.aPagar) + ' con Mercado Pago' : 'Confirmar con saldo a favor') + '</button>' +
       '<button type="button" class="btn-s peligro" data-act="pedirCancelar" data-id="' + r.id_reserva + '" aria-expanded="' + (ui.confirmando === r.id_reserva) + '">Cancelar</button>';
   } else if (r.estado === ESTADOS.CONF) {
-    const pagos = pagosDe(r.id_reserva).filter(x => x.tipo === 'seña'), conSaldo = pagos.length && pagos.every(x => !x.monto);
+    const pagos = pagosDe(r.id_reserva).filter(x => x.tipo === 'seña'), conSaldo = pagos.length && pagos.every(x => x.medio_pago === MEDIO_SALDO);
     medio = '<p class="plata-l">' + (conSaldo ? 'Seña pagada con saldo a favor (' + money(sena) + ')' : 'Seña pagada: ' + money(sena)) + '. Te quedan ' + money(round2(p - sena)) + ' para pagar en el complejo.</p>';
     if (proxima) acc = '<a class="btn wa" href="' + enlaceWhatsApp(r) + '" target="_blank" rel="noopener">' + I.chat + 'Compartir por WhatsApp</a>' +
       '<button type="button" class="btn-s" data-act="calendario" data-id="' + r.id_reserva + '">Agregar al calendario</button>' +
       (inicioDe(r.fecha, r.hora).getTime() > Date.now() ? '<button type="button" class="btn-s peligro" data-act="pedirCancelar" data-id="' + r.id_reserva + '" aria-expanded="' + (ui.confirmando === r.id_reserva) + '">Cancelar</button>' : '');
   } else if (r.estado === ESTADOS.REAL) {
-    const sig = addDias(r.fecha, 7);
-    acc = '<button type="button" class="btn-s" data-act="irATurno" data-fecha="' + sig + '" data-hora="' + r.hora + '" data-cancha="' + r.id_cancha + '">Repetir: ' + diaAmigable(sig) + ' a las ' + r.hora + '</button>';
+    // RF21: el mismo horario de la semana siguiente (si ya pasó, la próxima semana que todavía no pasó).
+    let sig = addDias(r.fecha, 7);
+    while (inicioDe(sig, r.hora).getTime() <= Date.now()) sig = addDias(sig, 7);
+    acc = '<button type="button" class="btn-s" data-act="repetir" data-fecha="' + sig + '" data-hora="' + r.hora + '" data-cancha="' + r.id_cancha + '">Repetir: ' + diaAmigable(sig) + ' a las ' + r.hora + '</button>';
   } else if (r.estado === ESTADOS.AUS) {
     medio = '<p class="plata-l">La seña no se devuelve. Si faltás seguido, el complejo puede bloquear la cuenta.</p>';
   } else if (r.estado === ESTADOS.CCS) {
@@ -1359,7 +1408,7 @@ VISTAS.agenda = function () {
   if (!A.fecha) A.fecha = jornadaHoy();
   const f = A.fecha, cans = canchasActivas(), esHoy = f === jornadaHoy();
   const delDia = DB.reservas.filter(r => r.fecha === f && OCUPAN.indexOf(r.estado) >= 0);
-  const cobrado = DB.pagos.filter(p => p.id_personal && fmtFecha(new Date(p.fecha)) === fmtFecha(new Date())).reduce((a, p) => a + p.monto, 0);
+  const cobrado = DB.pagos.filter(p => p.id_personal && p.medio_pago !== MEDIO_SALDO && fmtFecha(new Date(p.fecha)) === fmtFecha(new Date())).reduce((a, p) => a + p.monto, 0);
   let h = '<div class="pagina agenda"><section aria-labelledby="titulo"><div class="cab"><h1 id="titulo" tabindex="-1">' + (esHoy ? 'Agenda de hoy' : 'Agenda') + '<small>' + esc(fmtFechaLarga(f)) + '</small></h1>' +
     '<div class="numeros" aria-label="Resumen"><div class="num"><b class="cond">' + delDia.length + '</b><span>reservas</span></div><div class="num"><b class="cond">' + delDia.filter(r => r.estado === ESTADOS.PEND).length + '</b><span>sin seña</span></div><div class="num"><b class="cond">' + money(cobrado) + '</b><span>cobrado hoy</span></div></div></div>' +
     '<div class="fecha-ctl"><button type="button" class="btn-s chico" data-act="agMover" data-delta="-1" aria-label="Día anterior">‹</button><input type="date" value="' + f + '" data-change="agFecha" aria-label="Fecha de la agenda"><button type="button" class="btn-s chico" data-act="agMover" data-delta="1" aria-label="Día siguiente">›</button>' + (esHoy ? '' : '<button type="button" class="btn-s chico" data-act="agHoy">Hoy</button>') + '</div>' +
@@ -1393,9 +1442,11 @@ function celdaAgenda(c, f, hr) {
   if (key === 'conf' && enCurso(f, hr)) marcas.push('<span class="marca-p">En juego</span>');
   const label = c.nombre + ', ' + hr + ', ' + E.txt.toLowerCase() + (cli ? ', ' + nombreCompleto(cli) : '') + (t && t.id_turno_fijo ? ', turno fijo' : '') + (cli && !cli.verificado ? ', DNI sin verificar' : '');
   const act = t ? 'data-act="agTurno" data-id="' + t.id_reserva + '"' : key === 'libre' ? 'data-act="agCargar" data-cancha="' + c.id_cancha + '" data-hora="' + hr + '"' : 'data-act="agInfo" data-cancha="' + c.id_cancha + '" data-hora="' + hr + '"';
-  return '<td><button type="button" class="celda ' + E.cls + '" ' + act + ' aria-pressed="' + !!sel + '" aria-label="' + esc(label) + '">' +
+  // RF26: junto a cada reserva, un botón que abre el chat de WhatsApp con el cliente.
+  const wa = t ? '<a class="wa-mini" href="' + whatsappCliente(cli, 'Hola ' + cli.nombre + ', te escribimos del complejo por tu turno ' + diaAmigable(f) + ' a las ' + hr + ' en la ' + c.nombre + '.') + '" target="_blank" rel="noopener" aria-label="Escribirle por WhatsApp a ' + esc(nombreCompleto(cli)) + '">' + I.chat + '</a>' : '';
+  return '<td' + (t ? ' class="con-wa"' : '') + '><button type="button" class="celda ' + E.cls + '" ' + act + ' aria-pressed="' + !!sel + '" aria-label="' + esc(label) + '">' +
     '<span class="est" aria-hidden="true">' + I[E.ic] + E.txt + extra + '</span><span class="quien-c" aria-hidden="true">' + esc(quien) + '</span>' +
-    (marcas.length ? '<span class="marcas" aria-hidden="true">' + marcas.join('') + '</span>' : '') + '</button></td>';
+    (marcas.length ? '<span class="marcas" aria-hidden="true">' + marcas.join('') + '</span>' : '') + '</button>' + wa + '</td>';
 }
 function tarjetaCliente(cli, conPin) {
   return '<div class="cliente-c"><div class="nom">' + esc(nombreCompleto(cli)) + '</div>' +
@@ -1468,7 +1519,7 @@ function panelTurno(r) {
     h += botonCancelar(r);
   } else if (r.estado === ESTADOS.REAL) {
     const cob = pagosDe(r.id_reserva).filter(p => p.tipo === 'saldo');
-    h += '<div class="caja-b">Jugado. ' + cob.map(p => 'Se cobraron ' + money(p.monto) + (p.monto ? ' en ' + esc(p.medio_pago.toLowerCase()) : '') + (p.saldo_aplicado ? ' y se usaron ' + money(p.saldo_aplicado) + ' de saldo a favor' : '') + '.').join(' ') + '</div>';
+    h += '<div class="caja-b">Jugado. ' + cob.map(p => p.medio_pago === MEDIO_SALDO ? 'Se usaron ' + money(p.monto) + ' de saldo a favor.' : 'Se cobraron ' + money(p.monto) + ' en ' + esc(p.medio_pago.toLowerCase()) + '.').join(' ') + '</div>';
   } else if (r.estado === ESTADOS.AUS) {
     h += '<div class="caja-r">No se presentó. La seña no se devuelve y la ausencia cuenta para el reporte del cliente.</div>';
   }
@@ -1640,7 +1691,7 @@ VISTAS.personal = function () {
   const lista = DB.personal.slice().sort((a, b) => (a.activo === false ? 1 : 0) - (b.activo === false ? 1 : 0) || a.nombre.localeCompare(b.nombre));
   return '<div class="pagina una"><h1 id="titulo" tabindex="-1">Personal<small>Cuentas de acceso de los empleados (RF08).</small></h1>' +
     '<div class="hoja tabla-wrap"><table class="tabla"><thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>' + lista.map(p => '<tr><td>' + esc(p.nombre) + '</td><td>' + esc(p.usuario) + '</td><td>' + ROL_TXT[p.rol] + '</td><td>' + (p.activo === false ? 'Dado de baja' : 'Activo') + '</td><td>' +
-      (p.rol === 'empleado' && p.activo !== false ? '<button type="button" class="btn-s chico peligro" data-act="bajaEmpleado" data-id="' + p.id_personal + '">Dar de baja</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
+      (p.rol === 'empleado' && p.activo !== false ? '<div class="acciones" style="margin:0"><button type="button" class="btn-s chico" data-act="editarEmpleado" data-id="' + p.id_personal + '">Modificar</button><button type="button" class="btn-s chico peligro" data-act="bajaEmpleado" data-id="' + p.id_personal + '">Dar de baja</button></div>' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="hoja"><h2>Dar de alta un empleado</h2><form data-form="empleado" novalidate><div class="grid-form"><label class="campo">Nombre<input name="nombre"></label><label class="campo">Usuario<input name="usuario" autocomplete="off"></label><label class="campo">Contraseña (8 o más)<input name="clave" type="password" autocomplete="new-password"></label></div>' +
     '<p class="error" id="form-error" role="alert"></p><div class="acciones"><button type="submit" class="btn">Dar de alta</button></div></form></div></div>';
 };
@@ -1658,19 +1709,28 @@ function abrirPago(id) {
   ui.pagoId = id; ui.mpBusy = false;
   const plan = planSena(r), can = canchaDe(r.id_cancha);
   const resumen = '<dl class="filas"><div><dt>Turno</dt><dd>' + esc(can.nombre) + ', ' + esc(diaAmigable(r.fecha)) + ' ' + r.hora + '</dd></div><div><dt>Seña (50 %)</dt><dd>' + money(plan.sena) + '</dd></div>' +
-    (plan.aplicado > 0 ? '<div class="menos"><dt>Saldo a favor</dt><dd>− ' + money(plan.aplicado) + '</dd></div>' : '') + '<div class="total"><dt>A pagar</dt><dd>' + money(plan.aPagar) + '</dd></div></dl>';
+    (plan.aplicado > 0 ? '<div class="menos"><dt>Saldo a favor</dt><dd>− ' + money(plan.aplicado) + '</dd></div>' : '') + '<div class="total"><dt>A pagar</dt><dd>' + money(plan.aPagar) + '</dd></div></dl>' +
+    // RF23: las reservas que cargó el personal, las de turnos fijos y las repetidas todavía no tienen la política aceptada.
+    (r.politica_aceptada ? '' : '<div class="politica"><p><b>Política de cancelación.</b> ' + TEXTO_POLITICA + '</p><label class="tilde"><input type="checkbox" id="acepto-pago"><span>Acepto la política de cancelación</span></label><p class="error" id="err-pago" role="alert"></p></div>');
   if (plan.aPagar <= 0) abrirModal('Pagar la seña con saldo a favor', resumen + '<p class="caja-b">Tu saldo a favor cubre toda la seña: no hace falta pagar con Mercado Pago.</p><div class="acciones"><button type="button" class="btn-s" data-act="cerrarModal">Volver</button><button type="button" class="btn" data-act="mpResultado" data-res="aprobado">Confirmar con saldo a favor</button></div>');
   else abrirModal('Pagar la seña', '<p class="mp-marca">Mercado Pago <small>simulación</small></p>' + resumen +
     '<p class="sub">Esto es una simulación: no se conecta con Mercado Pago ni se piden datos de tarjeta. Elegí el resultado que querés probar.</p>' +
     '<div class="acciones"><button type="button" class="btn-s" data-act="cerrarModal">Cancelar</button><button type="button" class="btn-s peligro" data-act="mpResultado" data-res="rechazado">Simular rechazo</button><button type="button" class="btn" data-act="mpResultado" data-res="aprobado">Simular pago aprobado</button></div>');
 }
 function ejecutarPago(res) {
-  if (ui.mpBusy) return; ui.mpBusy = true;
+  if (ui.mpBusy) return;
+  const casilla = $('#acepto-pago'), acepto = !casilla || casilla.checked;
+  if (!acepto) {
+    const p = $('#err-pago'); p.textContent = ''; setTimeout(() => { p.textContent = 'Marcá la casilla para seguir.'; }, 30);
+    casilla.setAttribute('aria-invalid', 'true'); casilla.setAttribute('aria-describedby', 'err-pago'); casilla.focus();
+    return;
+  }
+  ui.mpBusy = true; ui.pagoAcepto = acepto;
   const cuerpo = $('#modal-root .modal-body'), plan0 = planSena(reservaDe(ui.pagoId));
   cuerpo.innerHTML = '<div class="procesando" role="status"><span class="spinner"></span><p style="margin:0">' + (plan0.aPagar > 0 ? 'Enviando el pago a Mercado Pago (simulado)...' : 'Registrando el pago con saldo a favor...') + '</p></div>';
   setTimeout(() => {
     ui.mpBusy = false;
-    const out = pagarSena(ui.pagoId, res), cuerpo2 = $('#modal-root .modal-body');
+    const out = pagarSena(ui.pagoId, res, ui.pagoAcepto), cuerpo2 = $('#modal-root .modal-body');
     if (!cuerpo2) return;
     if (out.ok) {
       cuerpo2.innerHTML = '<div class="ok-cab">' + I.tilde + '<h2 style="font-size:18px">Reserva confirmada</h2></div><p>' + (out.plan.aPagar > 0 ? 'Mercado Pago aprobó el pago de ' + money(out.plan.aPagar) + ' (simulado).' : 'La seña se pagó con tu saldo a favor.') + '</p><div class="acciones"><button type="button" class="btn" data-act="cerrarModal">Listo</button></div>';
@@ -1734,6 +1794,19 @@ const ACT = {
   },
   otraReserva() { ui.res = nuevoRes(ui.res.fecha); ui.abierto = false; render(); foco('#titulo'); },
   calendario(t) { descargarCalendario(reservaDe(Number(t.dataset.id))); },
+  // RF21: un solo botón reserva la misma cancha y horario. Si está ocupado, se muestra la grilla de ese día.
+  // La política de cancelación se acepta al pagar la seña (RF23).
+  repetir(t) {
+    const f = t.dataset.fecha, h = t.dataset.hora, idC = Number(t.dataset.cancha);
+    ui.res = nuevoRes(f); ui.res.hora = h; ui.abierto = false;
+    if (estadoSlot(idC, f, h).tipo !== 'libre') { aviso('Ese turno ya está ocupado. Te mostramos los horarios de ese día.', 'error'); return irA('reservar'); }
+    const out = crearReservaCliente(idC, f, h, false);
+    if (!out.ok) { aviso(out.error, 'error'); return irA('reservar'); }
+    ui.res.idCancha = idC; ui.res.idReserva = out.reserva.id_reserva;
+    irA('reservar');
+    anunciar('Turno reservado. Tenés ' + C().plazo + ' minutos para pagar la seña.');
+    foco('#pagar');
+  },
   irATurno(t) {
     ui.res = nuevoRes(t.dataset.fecha); ui.res.hora = t.dataset.hora;
     const idC = Number(t.dataset.cancha);
@@ -1875,6 +1948,14 @@ const ACT = {
     confirmar('Dar de baja la cancha', 'La <strong>' + esc(c.nombre) + '</strong> deja de aparecer para reservar. Se conserva el historial.', 'Dar de baja', () => { const out = bajaCancha(id); aviso(out.ok ? 'Cancha dada de baja.' : out.error, out.ok ? 'ok' : 'error'); render(); }, true);
   },
   quitarBloqueo(t) { const out = quitarBloqueo(Number(t.dataset.id)); aviso(out.ok ? 'Bloqueo quitado.' : out.error, out.ok ? 'ok' : 'error'); render(); },
+  editarEmpleado(t) {
+    exigir('administrador');
+    const p = personalDe(Number(t.dataset.id));
+    abrirModal('Modificar empleado', '<form data-form="empleadoEdit" data-id="' + p.id_personal + '" novalidate><label class="campo">Nombre<input name="nombre" value="' + esc(p.nombre) + '"></label>' +
+      '<label class="campo">Usuario<input name="usuario" value="' + esc(p.usuario) + '" autocomplete="off"></label>' +
+      '<label class="campo">Contraseña nueva<input name="clave" type="password" autocomplete="new-password"><span class="ayuda">Dejala vacía para no cambiarla.</span></label>' +
+      '<p class="error" id="form-error" role="alert"></p><div class="acciones"><button type="button" class="btn-s" data-act="cerrarModal">Cancelar</button><button type="submit" class="btn">Guardar</button></div></form>');
+  },
   bajaEmpleado(t) {
     const id = Number(t.dataset.id), p = personalDe(id);
     confirmar('Dar de baja al empleado', '<strong>' + esc(p.nombre) + '</strong> ya no va a poder entrar al sistema.', 'Dar de baja', () => { const out = bajaEmpleado(id); aviso(out.ok ? 'Empleado dado de baja.' : out.error, out.ok ? 'ok' : 'error'); render(); }, true);
@@ -1993,6 +2074,11 @@ const FORMS = {
     const d = datosForm(f), out = guardarCancha({ id: f.dataset.id ? Number(f.dataset.id) : null, nombre: d.nombre, superficie: d.superficie, techada: d.techada });
     if (!out.ok) return errorForm(out.error, f);
     cerrarModal(); aviso('Cancha guardada.'); render();
+  },
+  empleadoEdit(f) {
+    const out = modificarEmpleado(Number(f.dataset.id), datosForm(f));
+    if (!out.ok) return errorForm(out.error, f);
+    cerrarModal(); aviso('Empleado modificado.'); render();
   },
   empleado(f) {
     const out = crearEmpleado(datosForm(f));
